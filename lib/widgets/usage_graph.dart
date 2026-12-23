@@ -160,26 +160,35 @@ class _GraphPainter extends CustomPainter {
   }
 
   void _drawLine(Canvas canvas, Size size, GraphLine line, double top) {
-    final values = line.series.values.toList();
-    if (values.isEmpty) return;
-    final capacity = math.max(line.series.capacity, 2);
-    final color = line.color ?? loadColor(values.last);
+    final series = line.series;
+    if (series.isEmpty) return;
+    final capacity = math.max(series.capacity, 2);
+    final color = line.color ?? loadColor(series.latest!.value);
     final step = size.width / (capacity - 1);
-    final offset = capacity - values.length;
-    Offset point(int i) => Offset(
-      (i + offset) * step,
-      size.height -
-          ((values[i] - minValue) / (top - minValue)).clamp(0, 1) * size.height,
-    );
-
-    final path = Path()..moveTo(point(0).dx, point(0).dy);
-    for (var i = 1; i < values.length; i++) {
-      path.lineTo(point(i).dx, point(i).dy);
+    final offset = capacity - series.length;
+    final range = top - minValue;
+    // One pass over the ring buffer, without copying its values first.
+    final path = Path();
+    Offset? first, last;
+    var i = 0;
+    for (final value in series.values) {
+      final point = Offset(
+        (i + offset) * step,
+        size.height - ((value - minValue) / range).clamp(0, 1) * size.height,
+      );
+      if (first == null) {
+        first = point;
+        path.moveTo(point.dx, point.dy);
+      } else {
+        path.lineTo(point.dx, point.dy);
+      }
+      last = point;
+      i++;
     }
     if (line.fill) {
       final fill = Path.from(path)
-        ..lineTo(point(values.length - 1).dx, size.height)
-        ..lineTo(point(0).dx, size.height)
+        ..lineTo(last!.dx, size.height)
+        ..lineTo(first!.dx, size.height)
         ..close();
       canvas.drawPath(
         fill,
@@ -202,8 +211,8 @@ class _GraphPainter extends CustomPainter {
         ..strokeWidth = 2
         ..strokeJoin = StrokeJoin.round,
     );
-    if (values.length == 1) {
-      canvas.drawCircle(point(0), 2.5, Paint()..color = color);
+    if (series.length == 1) {
+      canvas.drawCircle(first!, 2.5, Paint()..color = color);
     }
   }
 

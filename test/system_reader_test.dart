@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -160,4 +161,85 @@ void main() {
       expect(commands, hasLength(previousCalls));
     },
   );
+
+  test('fixed sysfs values are read once, not on every tick', () async {
+    files.files.addAll({
+      '/sys/class/thermal/thermal_zone0/type': 'cpu-0\n',
+      '/sys/class/thermal/thermal_zone0/temp': '45000\n',
+    });
+    final r = reader(AccessController(platform));
+    await r.sample();
+    files.reads.clear();
+    files.lists.clear();
+    files.files['/sys/class/thermal/thermal_zone0/temp'] = '47000\n';
+    files.files['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq'] =
+        '2400000';
+
+    final s = await r.sample();
+    expect(s.cpu!.frequencies.first.currentKHz, 2400000);
+    expect(s.cpu!.frequencies.first.maxKHz, 2400000);
+    expect(s.thermal!.hottest, 47);
+    expect(files.reads.where((p) => p.contains('cpuinfo_')), isEmpty);
+    expect(files.reads.where((p) => p.endsWith('/type')), isEmpty);
+    expect(files.lists, isEmpty, reason: 'zones are listed once');
+    expect(
+      files.reads.where(SystemReader.gpuBusyPaths.contains),
+      isEmpty,
+      reason: 'unreadable GPU files are probed only once',
+    );
+  });
+
+  test('a readable unprivileged GPU file is remembered', () async {
+    final path = SystemReader.gpuBusyPaths[2];
+    files.files[path] = '25\n';
+    final r = reader(AccessController(platform));
+    expect((await r.sample()).gpu!.busyPercent, 25);
+    files.reads.clear();
+    files.files[path] = '30\n';
+    expect((await r.sample()).gpu!.busyPercent, 30);
+    expect(files.reads.where(SystemReader.gpuBusyPaths.contains), [path]);
+  });
+
+  test('batterystats is reused for a minute', () async {
+    platform.shizuku = const {'running': true, 'granted': true};
+    var calls = 0;
+    platform.shell = (script) {
+      if (!script.contains('batterystats')) return '';
+      calls++;
+      return fixture('batterystats_uids.txt');
+    };
+    final access = AccessController(platform);
+    await access.resolve(AccessMode.auto);
+    final r = reader(access);
+    expect((await r.batteryByUid())[1000], 41.7);
+    now = now.add(const Duration(seconds: 30));
+    await r.batteryByUid();
+    expect(calls, 1);
+    now = now.add(const Duration(seconds: 31));
+    await r.batteryByUid();
+    expect(calls, 2);
+    await r.batteryByUid(fresh: true);
+    expect(calls, 3);
+  });
+
+  test('the privileged shell runs alongside the plain readings', () async {
+    platform.shizuku = const {'running': true, 'granted': true};
+    final shell = Completer<String>();
+    final access = AccessController(platform);
+    await access.resolve(AccessMode.auto);
+    final r = SystemReader(
+      platform: platform,
+      access: access,
+      files: files,
+      clock: () => now,
+    );
+    platform.shellAsync = (_) => shell.future;
+    var batteryAsked = false;
+    platform.onBattery = () => batteryAsked = true;
+    final sample = r.sample();
+    await Future<void>.delayed(Duration.zero);
+    expect(batteryAsked, isTrue, reason: 'battery must not wait for the shell');
+    shell.complete('');
+    expect((await sample).battery, isNotNull);
+  });
 }

@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:turbomon/models/wifi.dart';
 import 'package:turbomon/services/bluetooth_controller.dart';
 import 'package:turbomon/services/permissions.dart';
 import 'package:turbomon/services/wifi_controller.dart';
@@ -91,6 +92,68 @@ void main() {
     platform.bluetoothController.add(const {'type': 'error', 'code': -2});
     await Future<void>.delayed(Duration.zero);
     expect(bt.state, BluetoothScanState.needsPermission);
+    bt.stop();
+  });
+
+  test('Wi-Fi: band analysis is reused until new results arrive', () async {
+    final platform = FakePlatform()
+      ..wifiResults = const [
+        {'ssid': 'Home', 'bssid': 'a', 'rssi': -40, 'frequency': 2412},
+      ];
+    final wifi = WifiController(
+      platform: platform,
+      permissions: Permissions(platform),
+    );
+    await wifi.start();
+    final first = wifi.analysis(WifiBand.ghz24);
+    expect(first.networks.single.bssid, 'a');
+    expect(identical(wifi.analysis(WifiBand.ghz24), first), isTrue);
+    platform.wifiResults = const [
+      {'ssid': 'Home', 'bssid': 'a', 'rssi': -40, 'frequency': 2412},
+      {'ssid': 'Cafe', 'bssid': 'b', 'rssi': -60, 'frequency': 2437},
+    ];
+    platform.wifiController.add(const {'type': 'scan'});
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(wifi.analysis(WifiBand.ghz24).networks, hasLength(2));
+    wifi.stop();
+  });
+
+  test('Bluetooth: long-gone devices are forgotten unless pinned', () async {
+    var now = DateTime(2026, 12, 23, 10);
+    final platform = FakePlatform();
+    final bt = BluetoothController(
+      platform: platform,
+      permissions: Permissions(platform),
+      clock: () => now,
+    );
+    await bt.start();
+    platform.bluetoothController.add({
+      'type': 'devices',
+      'devices': [
+        {'address': 'P', 'name': 'Pinned', 'rssi': -50},
+        {'address': 'G', 'rssi': -70},
+      ],
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(bt.tracked, {'n:Pinned|null'});
+    expect(bt.devices, hasLength(2));
+    final cached = bt.devices;
+    expect(identical(bt.devices, cached), isTrue);
+
+    now = now.add(const Duration(seconds: 61));
+    expect(bt.devices, isEmpty, reason: 'stale after a minute');
+
+    now = now.add(BluetoothController.forgetAfter);
+    platform.bluetoothController.add({
+      'type': 'devices',
+      'devices': [
+        {'address': 'N', 'rssi': -60},
+      ],
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(bt.devices.single.address, 'N');
+    expect(bt.signal.keys, {'n:Pinned|null'});
     bt.stop();
   });
 }

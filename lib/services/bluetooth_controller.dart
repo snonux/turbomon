@@ -43,12 +43,35 @@ class BluetoothController extends ChangeNotifier {
   StreamSubscription<JsonMap>? _scan;
   Timer? _pairedTimer;
 
-  /// Devices seen in the last minute, strongest first.
+  /// Devices seen in the last minute, strongest first. The screen reads
+  /// this several times per build, so the sorted list is kept until the next
+  /// scan batch (about once a second) or until an entry goes stale.
   List<BluetoothSighting> get devices {
-    final cutoff = _clock().subtract(staleAfter);
-    return _byGroup.values.where((d) => d.lastSeen.isAfter(cutoff)).toList()
-      ..sort((a, b) => (b.rssi ?? -200).compareTo(a.rssi ?? -200));
+    final now = _clock();
+    final cached = _devices;
+    if (cached != null && now.isBefore(_devicesValidUntil!)) return cached;
+    final cutoff = now.subtract(staleAfter);
+    final list =
+        _byGroup.values.where((d) => d.lastSeen.isAfter(cutoff)).toList()
+          ..sort((a, b) => (b.rssi ?? -200).compareTo(a.rssi ?? -200));
+    // The list changes on its own when its oldest entry turns stale.
+    var validUntil = now.add(staleAfter);
+    for (final d in list) {
+      final expiry = d.lastSeen.add(staleAfter);
+      if (expiry.isBefore(validUntil)) validUntil = expiry;
+    }
+    _devicesValidUntil = validUntil;
+    return _devices = list;
   }
+
+  List<BluetoothSighting>? _devices;
+  DateTime? _devicesValidUntil;
+
+  /// Sightings are dropped this long after they were last seen, so walking
+  /// through busy places does not grow the map for the rest of the session.
+  /// Pinned devices keep their entry and signal history.
+  static const forgetAfter = Duration(minutes: 10);
+  DateTime? _lastPrune;
 
   Future<void> start() async {
     if (_scan != null) return;
@@ -115,6 +138,8 @@ class BluetoothController extends ChangeNotifier {
       return;
     }
     final now = _clock();
+    _devices = null;
+    _prune(now);
     for (final raw in event['devices'] as List? ?? const []) {
       final d = BluetoothSighting.fromJson(raw as JsonMap, now);
       _byGroup[d.groupKey] = d;
@@ -126,6 +151,19 @@ class BluetoothController extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  void _prune(DateTime now) {
+    final last = _lastPrune;
+    if (last != null && now.difference(last) < const Duration(minutes: 1)) {
+      return;
+    }
+    _lastPrune = now;
+    final cutoff = now.subtract(forgetAfter);
+    _byGroup.removeWhere(
+      (key, d) => !tracked.contains(key) && d.lastSeen.isBefore(cutoff),
+    );
+    signal.removeWhere((key, _) => !tracked.contains(key));
   }
 
   Future<void> _loadPaired() async {

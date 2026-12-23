@@ -43,6 +43,10 @@ class FakePlatform extends TurboMonPlatform {
   List<JsonMap> paired = const [];
   JsonMap shizuku = const {'running': false, 'granted': false};
   String Function(String script)? shell;
+
+  /// Takes precedence over [shell], for tests that hold a script open.
+  Future<String> Function(String script)? shellAsync;
+  void Function()? onBattery;
   Map<String, bool> granted = {};
   bool running = false;
   String? config;
@@ -59,7 +63,11 @@ class FakePlatform extends TurboMonPlatform {
   @override
   Future<JsonMap> memory() async => memoryInfo;
   @override
-  Future<JsonMap> battery() async => batteryInfo;
+  Future<JsonMap> battery() async {
+    onBattery?.call();
+    return batteryInfo;
+  }
+
   @override
   Future<JsonMap> thermal() async => thermalInfo;
   @override
@@ -117,7 +125,8 @@ class FakePlatform extends TurboMonPlatform {
   @override
   Future<bool> shizukuRequestPermission() async => shizuku['granted'] == true;
   @override
-  Future<String> shizukuExec(String script) async => shell?.call(script) ?? '';
+  Future<String> shizukuExec(String script) async =>
+      shellAsync != null ? shellAsync!(script) : shell?.call(script) ?? '';
   @override
   Future<void> startService(String config) async {
     this.config = config;

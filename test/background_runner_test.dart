@@ -153,4 +153,36 @@ void main() {
     );
     expect(platform.statuses.last, endsWith('runs until stopped'));
   });
+
+  test(
+    'unchanged widget, status and overlay values are not pushed again',
+    () async {
+      final r = runner(
+        BackgroundConfig(
+          plan: ScanPlan(
+            monitors: {Monitor.ram: 5},
+            autoStop: const AutoStop(mode: AutoStopMode.never),
+          ),
+          overlay: true,
+        ),
+      );
+      await r.start();
+      expect(platform.widgetValues, hasLength(1));
+      expect(platform.overlays, hasLength(1));
+      expect(platform.statuses, hasLength(1));
+
+      now = now.add(const Duration(seconds: 5));
+      await r.runOnce();
+      expect(platform.widgetValues, hasLength(1));
+      expect(platform.overlays, hasLength(1));
+      expect(platform.statuses, hasLength(1));
+
+      // The widget shows its update time, so it is refreshed once a minute.
+      now = now.add(BackgroundRunner.widgetRefresh);
+      await r.runOnce();
+      expect(platform.widgetValues, hasLength(2));
+      expect(platform.overlays, hasLength(1));
+      await r.stop('done');
+    },
+  );
 }

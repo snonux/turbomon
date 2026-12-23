@@ -19,7 +19,12 @@ class SystemInfo(private val context: Context) {
     private val batteryManager = context.getSystemService(BatteryManager::class.java)
     private val powerManager = context.getSystemService(PowerManager::class.java)
 
-    fun device(): Map<String, Any?> = mapOf(
+    /** Fixed for the life of the process, so it is built once. */
+    fun device(): Map<String, Any?> = deviceInfo
+
+    private val deviceInfo: Map<String, Any?> by lazy { buildDevice() }
+
+    private fun buildDevice(): Map<String, Any?> = mapOf(
         "manufacturer" to Build.MANUFACTURER,
         "model" to Build.MODEL,
         "device" to Build.DEVICE,

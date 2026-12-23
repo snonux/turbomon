@@ -47,8 +47,10 @@ class WifiMonitor(private val context: Context) : EventChannel.StreamHandler {
     /** The current link: signal, speed and frequency. SSID needs location rights on API 29+. */
     fun connection(): Map<String, Any?>? {
         @Suppress("DEPRECATION")
-        val info = lastInfo ?: wifi.connectionInfo ?: return null
-        if (info.networkId == -1 && lastInfo == null) return null
+        // Read the volatile once: the network callback may clear it meanwhile.
+        val cached = lastInfo
+        val info = cached ?: wifi.connectionInfo ?: return null
+        if (info.networkId == -1 && cached == null) return null
         return mapOf(
             "ssid" to info.ssid?.removeSurrounding("\"")?.takeUnless { it == WifiManager.UNKNOWN_SSID },
             "bssid" to info.bssid?.takeUnless { it == "02:00:00:00:00:00" },

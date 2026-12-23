@@ -330,9 +330,11 @@ class ProcessInfo {
   /// Estimated use from `dumpsys batterystats`, joined by uid.
   final double? batteryMah;
 
+  static final _appUser = RegExp(r'^u(\d+)_a(\d+)$');
+
   /// Kernel uid for an Android user name such as `u0_a123` (10123).
   int? get uid {
-    final app = RegExp(r'^u(\d+)_a(\d+)$').firstMatch(user);
+    final app = _appUser.firstMatch(user);
     if (app != null) {
       return int.parse(app.group(1)!) * 100000 +
           10000 +
