@@ -63,7 +63,6 @@ class MonitorHub extends ChangeNotifier with WidgetsBindingObserver {
   bool _sampling = false;
   bool _processesBusy = false;
   bool _paused = false;
-  DateTime? _lastBatteryStats;
   DateTime? _lastVolumes;
   AlertEvaluator _alerts = AlertEvaluator(const []);
 
@@ -73,7 +72,11 @@ class MonitorHub extends ChangeNotifier with WidgetsBindingObserver {
   late List<TimeSeries> coreSeries;
   List<ProcessInfo> processes = const [];
   final Map<String, ProcessAverage> processAverages = {};
-  Map<int, double> _batteryByUid = const {};
+
+  /// Upper bound on [processAverages]. Short-lived processes (shell probes,
+  /// one-off workers) each add a name, so a long session would otherwise grow
+  /// the map without limit.
+  static const maxProcessAverages = 500;
   List<StorageVolume> volumes = const [];
   final List<FiredAlert> firedAlerts = [];
 
@@ -199,24 +202,41 @@ class MonitorHub extends ChangeNotifier with WidgetsBindingObserver {
     }
     _processesBusy = true;
     try {
-      final now = DateTime.now();
-      final stale =
-          _lastBatteryStats == null ||
-          now.difference(_lastBatteryStats!) > const Duration(minutes: 1);
-      if (stale) {
-        _lastBatteryStats = now;
-        _batteryByUid = await reader.batteryByUid();
-      }
-      final list = await reader.processes();
-      processes = [for (final p in list) p.withBattery(_batteryByUid[p.uid])];
+      // The reader caches batterystats for a minute, so this is cheap.
+      final results = await Future.wait([
+        reader.batteryByUid(),
+        reader.processes(),
+      ]);
+      final mah = results[0] as Map<int, double>;
+      final list = results[1] as List<ProcessInfo>;
+      processes = [
+        for (final p in list)
+          if (mah.isEmpty) p else p.withBattery(mah[p.uid]),
+      ];
       for (final p in processes) {
         processAverages
             .putIfAbsent(p.name, ProcessAverage.new)
             .add(p.cpuPercent);
       }
+      _trimProcessAverages();
       notifyListeners();
     } finally {
       _processesBusy = false;
+    }
+  }
+
+  /// Drops the least-sampled names once [maxProcessAverages] is passed;
+  /// those are the short-lived processes that matter least for findings.
+  /// It trims to four fifths of the cap so the sort runs rarely.
+  void _trimProcessAverages() {
+    if (processAverages.length <= maxProcessAverages) return;
+    final excess = processAverages.length - maxProcessAverages * 4 ~/ 5;
+    final live = {for (final p in processes) p.name};
+    final candidates =
+        processAverages.entries.where((e) => !live.contains(e.key)).toList()
+          ..sort((a, b) => a.value.samples.compareTo(b.value.samples));
+    for (final e in candidates.take(excess)) {
+      processAverages.remove(e.key);
     }
   }
 

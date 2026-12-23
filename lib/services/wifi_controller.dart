@@ -8,6 +8,7 @@ import 'package:turbomon_platform/turbomon_platform.dart';
 import '../models/wifi.dart';
 import 'permissions.dart';
 import 'time_series.dart';
+import 'wifi_analysis.dart';
 
 enum WifiState { idle, needsPermission, disabled, scanning }
 
@@ -53,6 +54,20 @@ class WifiController extends ChangeNotifier {
   Timer? _scanTimer;
   Timer? _linkTimer;
   bool _active = false;
+
+  /// Per-band channel analysis of [networks]. The Wi-Fi tab rebuilds every
+  /// second for the link graph, but scan results change at most every few
+  /// seconds, so the analyses are kept until [networks] is replaced.
+  BandAnalysis analysis(WifiBand band) {
+    if (!identical(_analysed, networks)) {
+      _analysed = networks;
+      _analyses.clear();
+    }
+    return _analyses[band] ??= analyseBand(band, networks);
+  }
+
+  List<WifiNetwork>? _analysed;
+  final _analyses = <WifiBand, BandAnalysis>{};
 
   Duration get scanInterval =>
       throttleOff == false ? throttledInterval : fastInterval;
@@ -135,6 +150,8 @@ class WifiController extends ChangeNotifier {
       history.removeFirst();
     }
     if (tracked.isEmpty) tracked.addAll(networks.take(3).map((n) => n.bssid));
+    // Unpinned networks are not plotted; drop their history.
+    signal.removeWhere((bssid, _) => !tracked.contains(bssid));
     for (final n in networks) {
       if (tracked.contains(n.bssid)) {
         signal

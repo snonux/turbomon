@@ -4,14 +4,29 @@ library;
 
 import '../models/readings.dart';
 
+// Patterns used per line or per call are compiled once: the parsers run on
+// every sampling tick, over a few hundred lines of top output.
+final _whitespace = RegExp(r'\s+');
+final _meminfoLine = RegExp(
+  r'^(\w+(?:\(\w+\))?):\s+(\d+)(?:\s+kB)?',
+  multiLine: true,
+);
+final _statLine = RegExp(r'^cpu(\d*)\s+(.*)$');
+final _topHeader = RegExp(r'^\s*PID\s');
+final _sizeWithUnit = RegExp(r'^([\d.]+)([KMGT]?)$', caseSensitive: false);
+final _readBytes = RegExp(r'^read_bytes:\s+(\d+)', multiLine: true);
+final _writeBytes = RegExp(r'^write_bytes:\s+(\d+)', multiLine: true);
+final _gpuPair = RegExp(r'^(\d+)\s+(\d+)$');
+final _gpuPercent = RegExp(r'^([\d.]+)\s*%?');
+final _batteryStatsRow = RegExp(
+  r'^\s*UID (u(\d+)a(\d+)|\d+|[a-z]+): ([\d.]+)',
+  multiLine: true,
+);
+
 /// `/proc/meminfo` as bytes per key (the file reports kB).
 Map<String, int> parseMeminfo(String text) {
   final result = <String, int>{};
-  final line = RegExp(
-    r'^(\w+(?:\(\w+\))?):\s+(\d+)(?:\s+kB)?',
-    multiLine: true,
-  );
-  for (final m in line.allMatches(text)) {
+  for (final m in _meminfoLine.allMatches(text)) {
     result[m.group(1)!] = int.parse(m.group(2)!) * 1024;
   }
   return result;
@@ -52,9 +67,12 @@ class CpuTimes {
 Map<int, CpuTimes> parseProcStat(String text) {
   final result = <int, CpuTimes>{};
   for (final line in text.split('\n')) {
-    final m = RegExp(r'^cpu(\d*)\s+(.*)$').firstMatch(line.trim());
+    // Only the cpu lines at the top matter; skip the rest without a regex.
+    final trimmed = line.trim();
+    if (!trimmed.startsWith('cpu')) continue;
+    final m = _statLine.firstMatch(trimmed);
     if (m == null) continue;
-    final v = m.group(2)!.trim().split(RegExp(r'\s+')).map(int.parse).toList();
+    final v = m.group(2)!.trim().split(_whitespace).map(int.parse).toList();
     if (v.length < 4) continue;
     // user nice system idle iowait irq softirq steal [guest guest_nice]
     // guest time is already counted in user, so only the first 8 are summed.
@@ -69,7 +87,7 @@ Map<int, CpuTimes> parseProcStat(String text) {
 
 /// `/proc/loadavg`: the 1, 5 and 15 minute load averages.
 List<double>? parseLoadavg(String text) {
-  final parts = text.trim().split(RegExp(r'\s+'));
+  final parts = text.trim().split(_whitespace);
   if (parts.length < 3) return null;
   final values = parts.take(3).map(double.tryParse).toList();
   if (values.contains(null)) return null;
@@ -84,7 +102,7 @@ List<ProcessInfo> parseTop(String text) {
   final lines = text.split('\n').where((l) => l.trim().isNotEmpty).toList();
   var columns = ['PID', 'USER', 'S', '%CPU', 'RES', 'ARGS'];
   final headerIndex = lines.indexWhere(
-    (l) => RegExp(r'^\s*PID\s').hasMatch(l) && l.contains('%CPU'),
+    (l) => _topHeader.hasMatch(l) && l.contains('%CPU'),
   );
   var start = 0;
   if (headerIndex >= 0) {
@@ -94,7 +112,7 @@ List<ProcessInfo> parseTop(String text) {
         .replaceAll('[', ' ')
         .replaceAll(']', ' ')
         .trim()
-        .split(RegExp(r'\s+'));
+        .split(_whitespace);
     start = headerIndex + 1;
   }
   int col(String name) => columns.indexOf(name);
@@ -111,7 +129,7 @@ List<ProcessInfo> parseTop(String text) {
 
   final processes = <ProcessInfo>[];
   for (final line in lines.skip(start)) {
-    final parts = line.trim().split(RegExp(r'\s+'));
+    final parts = line.trim().split(_whitespace);
     if (parts.length < columns.length) continue;
     final id = int.tryParse(parts[pid]);
     if (id == null) continue;
@@ -132,14 +150,11 @@ List<ProcessInfo> parseTop(String text) {
 
 /// toybox sizes such as `123456` (KiB), `98M`, `1.2G`.
 int parseSizeWithUnit(String text) {
-  final m = RegExp(
-    r'^([\d.]+)([KMGT]?)$',
-    caseSensitive: false,
-  ).firstMatch(text);
+  final m = _sizeWithUnit.firstMatch(text);
   if (m == null) return 0;
   final value = double.parse(m.group(1)!);
   final unit = m.group(2)!.toUpperCase();
-  const factors = {
+  const factors = <String, int>{
     '': 1024,
     'K': 1024,
     'M': 1 << 20,
@@ -178,7 +193,7 @@ final _wholeDisk = RegExp(r'^(sd[a-z]+|mmcblk\d+|nvme\d+n\d+|vd[a-z]+)$');
 DiskCounters? parseDiskstats(String text) {
   DiskCounters? sum;
   for (final line in text.split('\n')) {
-    final f = line.trim().split(RegExp(r'\s+'));
+    final f = line.trim().split(_whitespace);
     if (f.length < 10 || !_wholeDisk.hasMatch(f[2])) continue;
     final c = DiskCounters(
       int.parse(f[3]),
@@ -193,14 +208,8 @@ DiskCounters? parseDiskstats(String text) {
 
 /// `/proc/<pid>/io`: bytes this process read and wrote at the block layer.
 ({int read, int write})? parseProcIo(String text) {
-  final read = RegExp(
-    r'^read_bytes:\s+(\d+)',
-    multiLine: true,
-  ).firstMatch(text);
-  final write = RegExp(
-    r'^write_bytes:\s+(\d+)',
-    multiLine: true,
-  ).firstMatch(text);
+  final read = _readBytes.firstMatch(text);
+  final write = _writeBytes.firstMatch(text);
   if (read == null || write == null) return null;
   return (read: int.parse(read.group(1)!), write: int.parse(write.group(1)!));
 }
@@ -232,12 +241,12 @@ List<ThermalZone> parseThermalZones(String text) {
 /// Adreno's `gpubusy` is `busy total` cycle counts.
 double? parseGpuBusy(String text) {
   final t = text.trim();
-  final pair = RegExp(r'^(\d+)\s+(\d+)$').firstMatch(t);
+  final pair = _gpuPair.firstMatch(t);
   if (pair != null) {
     final total = int.parse(pair.group(2)!);
     return total == 0 ? 0 : int.parse(pair.group(1)!) / total * 100;
   }
-  final m = RegExp(r'^([\d.]+)\s*%?').firstMatch(t);
+  final m = _gpuPercent.firstMatch(t);
   final value = m == null ? null : double.tryParse(m.group(1)!);
   if (value == null || value < 0 || value > 100) return null;
   return value;
@@ -247,11 +256,7 @@ double? parseGpuBusy(String text) {
 /// `UID u0a123: 12.3` form and the plain `UID 10123: 12.3` form.
 Map<int, double> parseBatteryStatsPower(String text) {
   final result = <int, double>{};
-  final row = RegExp(
-    r'^\s*UID (u(\d+)a(\d+)|\d+|[a-z]+): ([\d.]+)',
-    multiLine: true,
-  );
-  for (final m in row.allMatches(text)) {
+  for (final m in _batteryStatsRow.allMatches(text)) {
     final id = m.group(1)!;
     int? uid;
     if (m.group(2) != null) {

@@ -221,9 +221,7 @@ class _WifiScreenState extends State<WifiScreen> {
   }
 
   Widget _channels() {
-    final analyses = {
-      for (final b in WifiBand.values) b: analyseBand(b, _wifi.networks),
-    };
+    final analyses = {for (final b in WifiBand.values) b: _wifi.analysis(b)};
     final a = analyses[_band]!;
     final band = _band;
     return Column(
@@ -251,7 +249,7 @@ class _WifiScreenState extends State<WifiScreen> {
             listenable: _wifi,
             height: 220,
             builder: (context, size, expanded) => ChannelGraph(
-              analysis: analyseBand(band, _wifi.networks),
+              analysis: _wifi.analysis(band),
               height: size.height,
             ),
           ),
@@ -263,7 +261,7 @@ class _WifiScreenState extends State<WifiScreen> {
             listenable: _wifi,
             height: 90,
             builder: (context, size, expanded) => ChannelBars(
-              analysis: analyseBand(band, _wifi.networks),
+              analysis: _wifi.analysis(band),
               height: size.height,
               scrollable: !expanded,
             ),

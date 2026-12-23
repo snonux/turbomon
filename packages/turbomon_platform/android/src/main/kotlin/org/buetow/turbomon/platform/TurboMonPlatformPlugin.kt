@@ -44,6 +44,7 @@ class TurboMonPlatformPlugin :
     private lateinit var bluetooth: BluetoothMonitor
     private lateinit var shizuku: ShizukuShell
     private lateinit var worker: ExecutorService
+    private lateinit var readings: ExecutorService
     private val main = Handler(Looper.getMainLooper())
 
     private var activity: ActivityPluginBinding? = null
@@ -58,6 +59,10 @@ class TurboMonPlatformPlugin :
         bluetooth = BluetoothMonitor(context)
         shizuku = ShizukuShell(context)
         worker = Executors.newFixedThreadPool(WORKERS) { task -> Thread(task, "turbomon-platform") }
+        // The per-tick readings get their own thread: they are quick binder
+        // calls that should neither block the UI thread nor queue behind a
+        // slow Shizuku script or storage scan on the worker pool.
+        readings = Executors.newSingleThreadExecutor { task -> Thread(task, "turbomon-readings") }
         channel = MethodChannel(binding.binaryMessenger, "org.buetow.turbomon/platform").also {
             it.setMethodCallHandler(this)
         }
@@ -82,6 +87,7 @@ class TurboMonPlatformPlugin :
         bluetooth.dispose()
         shizuku.dispose()
         worker.shutdownNow()
+        readings.shutdownNow()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -96,10 +102,10 @@ class TurboMonPlatformPlugin :
         when (call.method) {
             // Readings
             "device" -> result.success(system.device())
-            "memory" -> result.success(system.memory())
-            "battery" -> result.success(system.battery())
-            "thermal" -> result.success(system.thermal())
-            "traffic" -> result.success(system.traffic())
+            "memory" -> background(result, readings) { system.memory() }
+            "battery" -> background(result, readings) { system.battery() }
+            "thermal" -> background(result, readings) { system.thermal() }
+            "traffic" -> background(result, readings) { system.traffic() }
             "storageVolumes" -> background(result) { system.storageVolumes() }
 
             // Usage access
@@ -113,7 +119,7 @@ class TurboMonPlatformPlugin :
             "wifiEnabled" -> result.success(wifi.isEnabled)
             "wifiStartScan" -> result.success(wifi.startScan())
             "wifiScanResults" -> guarded(result) { wifi.scanResults() }
-            "wifiConnection" -> result.success(wifi.connection())
+            "wifiConnection" -> background(result, readings) { wifi.connection() }
 
             // Bluetooth
             "bluetoothState" -> result.success(bluetooth.state())
@@ -259,9 +265,13 @@ class TurboMonPlatformPlugin :
         }
     }
 
-    /** Runs a slow [block] on a worker thread and answers on the main thread. */
-    private fun background(result: MethodChannel.Result, block: () -> Any?) {
-        worker.execute {
+    /** Runs a slow [block] on [executor] and answers on the main thread. */
+    private fun background(
+        result: MethodChannel.Result,
+        executor: ExecutorService = worker,
+        block: () -> Any?,
+    ) {
+        executor.execute {
             val outcome = runCatching(block)
             main.post {
                 outcome.fold(

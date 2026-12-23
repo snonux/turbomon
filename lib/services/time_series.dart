@@ -16,6 +16,10 @@ class TimeSeries {
   final int capacity;
   final _points = ListQueue<SeriesPoint>();
 
+  // Summary values are read on every repaint and rebuild (auto-scaled graph
+  // tops, labels) but only change when a point is added, so they are cached.
+  double? _max, _min, _sum;
+
   int get length => _points.length;
   bool get isEmpty => _points.isEmpty;
   Iterable<SeriesPoint> get points => _points;
@@ -28,9 +32,13 @@ class TimeSeries {
     while (_points.length > capacity) {
       _points.removeFirst();
     }
+    _max = _min = _sum = null;
   }
 
-  void clear() => _points.clear();
+  void clear() {
+    _points.clear();
+    _max = _min = _sum = null;
+  }
 
   /// Keeps the newest points when the graph window changes size.
   TimeSeries resized(int newCapacity) {
@@ -41,12 +49,13 @@ class TimeSeries {
     return copy;
   }
 
-  double? get average =>
-      _points.isEmpty ? null : values.reduce((a, b) => a + b) / _points.length;
+  double? get average => _points.isEmpty
+      ? null
+      : (_sum ??= values.reduce((a, b) => a + b)) / _points.length;
 
-  double? get max => _points.isEmpty ? null : values.reduce(math.max);
+  double? get max => _points.isEmpty ? null : _max ??= values.reduce(math.max);
 
-  double? get min => _points.isEmpty ? null : values.reduce(math.min);
+  double? get min => _points.isEmpty ? null : _min ??= values.reduce(math.min);
 
   /// Share of points at or above [threshold], 0–1.
   double fractionAtLeast(double threshold) => _points.isEmpty

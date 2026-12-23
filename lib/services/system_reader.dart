@@ -42,8 +42,30 @@ class SystemReader {
     '/sys/class/misc/mali0/device/clock',
   ];
 
+  /// How long [batteryByUid] reuses its last answer: `dumpsys batterystats`
+  /// is one of the most expensive commands TurboMon runs, and its estimates
+  /// barely move within a minute.
+  static const batteryStatsTtl = Duration(minutes: 1);
+
   int? _coreCount;
   Map<int, CpuTimes>? _lastStat;
+
+  /// cpuinfo_min/max_freq never change at runtime, so each core's pair is
+  /// read once and only scaling_cur_freq is read per tick.
+  final Map<int, ({int? min, int? max})> _frequencyLimits = {};
+
+  /// The first readable unprivileged GPU busy file; [_gpuProbed] is set once
+  /// every path was tried, so a phone that blocks all of them (most do) is
+  /// not probed again on every tick.
+  String? _gpuPath;
+  bool _gpuProbed = false;
+
+  /// Readable thermal zones as directory and sensor type. Types are fixed,
+  /// so only each zone's temp is read per tick.
+  List<({String dir, String type})>? _zones;
+
+  ({DateTime at, Map<int, double> mah})? _batteryStats;
+
   ({DateTime at, Map<String, Object?> raw})? _lastTraffic;
   ({DateTime at, DiskCounters counters})? _lastDisk;
   ({DateTime at, int read, int write})? _lastSelfIo;
@@ -52,33 +74,48 @@ class SystemReader {
   Future<SystemSample> sample({Set<Monitor> monitors = const {}}) async {
     bool want(Monitor m) => monitors.isEmpty || monitors.contains(m);
     final now = _clock();
-    final privileged = await _privilegedSections(
+    // The privileged shell is the slowest source by far, so everything that
+    // does not depend on it (battery, memory, network) runs alongside it
+    // instead of waiting for it. All futures join one Future.wait, so an
+    // error in any of them surfaces from sample() as before.
+    final privileged = _privilegedSections(
       stat: want(Monitor.cpu),
       disk: want(Monitor.diskIo),
       thermal: want(Monitor.temperature),
       gpu: want(Monitor.gpu),
     );
-
     // Battery temperature also feeds the temperature monitor.
     final battery = want(Monitor.battery) || want(Monitor.temperature)
-        ? await _battery()
-        : null;
+        ? _battery()
+        : Future<BatteryReading?>.value();
     final results = await Future.wait<Object?>([
-      want(Monitor.cpu) ? _cpu(privileged['stat']) : Future.value(),
+      want(Monitor.cpu)
+          ? privileged.then((p) => _cpu(p['stat']))
+          : Future.value(),
       want(Monitor.ram) ? _memory() : Future.value(),
-      want(Monitor.gpu) ? _gpu(privileged['gpu']) : Future.value(),
+      want(Monitor.gpu)
+          ? privileged.then((p) => _gpu(p['gpu']))
+          : Future.value(),
       want(Monitor.network) ? _network(now) : Future.value(),
       want(Monitor.temperature)
-          ? _thermal(privileged['thermal'], battery?.temperatureC)
+          ? Future.wait<Object?>([privileged, battery]).then(
+              (r) => _thermal(
+                (r[0]! as Map<String, String>)['thermal'],
+                (r[1] as BatteryReading?)?.temperatureC,
+              ),
+            )
           : Future.value(),
-      want(Monitor.diskIo) ? _diskIo(now, privileged['disk']) : Future.value(),
+      want(Monitor.diskIo)
+          ? privileged.then((p) => _diskIo(now, p['disk']))
+          : Future.value(),
+      battery,
     ]);
     return SystemSample(
       time: now,
       cpu: results[0] as CpuReading?,
       memory: results[1] as MemoryReading?,
       gpu: results[2] as GpuReading?,
-      battery: want(Monitor.battery) ? battery : null,
+      battery: want(Monitor.battery) ? results[6] as BatteryReading? : null,
       network: results[3] as NetworkRate?,
       thermal: results[4] as ThermalReading?,
       diskIo: results[5] as DiskIoReading?,
@@ -126,9 +163,24 @@ class SystemReader {
     }
   }
 
-  /// Estimated mAh per uid from batterystats, for the process table.
-  Future<Map<int, double>> batteryByUid() async {
+  /// Estimated mAh per uid from batterystats, for the process table. The
+  /// answer is reused for [batteryStatsTtl]; [fresh] forces a new reading.
+  Future<Map<int, double>> batteryByUid({bool fresh = false}) async {
     if (access.runner == null) return const {};
+    final now = _clock();
+    final cached = _batteryStats;
+    if (!fresh &&
+        cached != null &&
+        now.difference(cached.at) < batteryStatsTtl) {
+      return cached.mah;
+    }
+    final mah = await _readBatteryStats();
+    // Failures are not cached, so the next call tries again.
+    if (mah.isNotEmpty) _batteryStats = (at: now, mah: mah);
+    return mah;
+  }
+
+  Future<Map<int, double>> _readBatteryStats() async {
     try {
       return parseBatteryStatsPower(
         await access.run(
@@ -199,10 +251,12 @@ class SystemReader {
     );
   }
 
+  static final _lastNumber = RegExp(r'(\d+)\s*$');
+
   Future<int> _countCores() async {
     final present = await files.read('/sys/devices/system/cpu/present');
     // Format: "0-7" or "0".
-    final m = RegExp(r'(\d+)\s*$').firstMatch(present?.trim() ?? '');
+    final m = _lastNumber.firstMatch(present?.trim() ?? '');
     if (m != null) return int.parse(m.group(1)!) + 1;
     final device = await platform.device();
     return (device['cores'] as int?) ?? 1;
@@ -212,18 +266,29 @@ class SystemReader {
     final base = '/sys/devices/system/cpu/cpu$core/cpufreq';
     Future<int?> read(String name) async =>
         int.tryParse((await files.read('$base/$name'))?.trim() ?? '');
+    // Emulators expose cpufreq with placeholder values in the single digits.
+    int? plausible(int? khz) => khz != null && khz >= 1000 ? khz : null;
+    final known = _frequencyLimits[core];
     final values = await Future.wait([
       read('scaling_cur_freq'),
-      read('cpuinfo_min_freq'),
-      read('cpuinfo_max_freq'),
+      if (known == null) ...[
+        read('cpuinfo_min_freq'),
+        read('cpuinfo_max_freq'),
+      ],
     ]);
-    // Emulators expose cpufreq with placeholder values in the single digits.
-    bool plausible(int? khz) => khz != null && khz >= 1000;
+    var limits = known;
+    if (limits == null) {
+      limits = (min: plausible(values[1]), max: plausible(values[2]));
+      // Only a complete pair is kept; an offline core may answer later.
+      if (limits.min != null && limits.max != null) {
+        _frequencyLimits[core] = limits;
+      }
+    }
     return CoreFrequency(
       index: core,
-      currentKHz: plausible(values[0]) ? values[0] : null,
-      minKHz: plausible(values[1]) ? values[1] : null,
-      maxKHz: plausible(values[2]) ? values[2] : null,
+      currentKHz: plausible(values[0]),
+      minKHz: limits.min,
+      maxKHz: limits.max,
     );
   }
 
@@ -244,16 +309,7 @@ class SystemReader {
 
   Future<GpuReading?> _gpu(String? privileged) async {
     var text = privileged;
-    if (text == null || text.trim().isEmpty) {
-      // Unprivileged attempt; SELinux blocks these on most phones.
-      for (final path in gpuBusyPaths) {
-        final value = await files.read(path);
-        if (value != null) {
-          text = '$path\n$value';
-          break;
-        }
-      }
-    }
+    if (text == null || text.trim().isEmpty) text = await _unprivilegedGpu();
     if (text == null || text.trim().isEmpty) return null;
     final lines = text.trim().split('\n');
     final busyLine = lines.length > 1 && !lines[1].startsWith('clock ')
@@ -274,6 +330,29 @@ class SystemReader {
           : (clock > 100000 ? clock ~/ 1000000 : clock),
       source: lines.first.startsWith('/') ? lines.first : 'sysfs',
     );
+  }
+
+  /// Unprivileged GPU attempt; SELinux blocks these files on most phones,
+  /// which is remembered after the first pass.
+  Future<String?> _unprivilegedGpu() async {
+    final known = _gpuPath;
+    if (known != null) {
+      final value = await files.read(known);
+      if (value != null) return '$known\n$value';
+      // Lost access (unlikely); probe once more from the start.
+      _gpuPath = null;
+      _gpuProbed = false;
+    }
+    if (_gpuProbed) return null;
+    _gpuProbed = true;
+    for (final path in gpuBusyPaths) {
+      final value = await files.read(path);
+      if (value != null) {
+        _gpuPath = path;
+        return '$path\n$value';
+      }
+    }
+    return null;
   }
 
   Future<BatteryReading?> _battery() async {
@@ -338,16 +417,28 @@ class SystemReader {
   }
 
   Future<List<ThermalZone>> _readableZones() async {
-    final zones = <ThermalZone>[];
-    for (final dir in await files.list('/sys/class/thermal', 'thermal_zone')) {
-      final type = await files.read('$dir/type');
-      final temp = await files.read('$dir/temp');
-      final celsius = temp == null ? null : parseThermalTemp(temp);
-      if (type != null && celsius != null) {
-        zones.add(ThermalZone(type.trim(), celsius));
-      }
-    }
-    return zones;
+    final known = _zones ??= await _listZones();
+    final temps = await Future.wait([
+      for (final z in known) files.read('${z.dir}/temp'),
+    ]);
+    return [
+      for (var i = 0; i < known.length; i++)
+        if (temps[i] case final temp?)
+          if (parseThermalTemp(temp) case final celsius?)
+            ThermalZone(known[i].type, celsius),
+    ];
+  }
+
+  /// Zones whose type is readable, listed once: the set of sensors is fixed.
+  Future<List<({String dir, String type})>> _listZones() async {
+    final dirs = await files.list('/sys/class/thermal', 'thermal_zone');
+    final types = await Future.wait([
+      for (final dir in dirs) files.read('$dir/type'),
+    ]);
+    return [
+      for (var i = 0; i < dirs.length; i++)
+        if (types[i] case final type?) (dir: dirs[i], type: type.trim()),
+    ];
   }
 
   /// Kernels often list a sensor under the same type several times; keep the

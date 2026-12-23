@@ -1,0 +1,4 @@
+* Faster, lighter sampling: battery, memory and network readings no longer wait for the Shizuku/root shell, and fixed CPU, thermal and GPU details are read once instead of every tick.
+* batterystats runs at most once a minute, also in the background service.
+* Smoother process table, graphs, Wi-Fi and Bluetooth tabs with fewer rebuilds.
+* Bounded memory in long sessions; fewer widget and overlay updates.

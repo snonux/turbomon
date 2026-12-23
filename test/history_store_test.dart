@@ -91,4 +91,16 @@ void main() {
     expect(processAveragesFromHistory([r, r])['app']!.average, 25);
     expect(historyCpuIsProxy([r]), isFalse);
   });
+
+  test('append creates a missing folder', () async {
+    final nested = HistoryStore(Directory('${dir.path}/a/b'));
+    final t = DateTime(2026, 12, 23, 9);
+    await nested.append(at(t, 5));
+    await nested.append(at(t.add(const Duration(seconds: 5)), 6));
+    final records = await nested.read(
+      since: t.subtract(const Duration(hours: 1)),
+      until: t.add(const Duration(hours: 1)),
+    );
+    expect(records.map((r) => r['cpu']), [5, 6]);
+  });
 }

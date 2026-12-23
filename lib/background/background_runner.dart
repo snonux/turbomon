@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:path/path.dart' as p;
 import 'package:turbomon_platform/turbomon_platform.dart';
 
@@ -44,6 +45,18 @@ class BackgroundRunner {
 
   /// The widget and overlay values last shown, by field.
   final _shown = <String, String>{};
+
+  // What was last sent to the notification, widget and overlay. Each push is
+  // a platform call plus IPC to the launcher or system UI, so unchanged
+  // values are not sent again on every tick.
+  String? _lastStatus;
+  String? _lastOverlay;
+  Map<String, String>? _lastWidget;
+  DateTime? _lastWidgetAt;
+
+  /// The widget shows the time of its last update, so it is refreshed at
+  /// least this often even when its values stay the same.
+  static const widgetRefresh = Duration(minutes: 1);
   Timer? _timer;
   bool _busy = false;
   bool _stopping = false;
@@ -184,7 +197,11 @@ class BackgroundRunner {
     final left = end == null
         ? config.plan.autoStop.describe()
         : '${formatDuration(end.difference(now))} left';
-    await platform.serviceStatus('$names · $left');
+    final status = '$names · $left';
+    if (status != _lastStatus) {
+      _lastStatus = status;
+      await platform.serviceStatus(status);
+    }
 
     String? pct(double? v) => v == null ? null : '${v.round()}%';
     final temps = [s.thermal?.hottest, s.battery?.temperatureC].nonNulls;
@@ -200,12 +217,22 @@ class BackgroundRunner {
       if (e.value != null) _shown[e.key] = e.value!;
     }
     final values = {for (final k in fresh.keys) k: _shown[k] ?? '–'};
-    await platform.updateWidget(values);
+    final lastAt = _lastWidgetAt;
+    if (!mapEquals(values, _lastWidget) ||
+        lastAt == null ||
+        now.difference(lastAt) >= widgetRefresh) {
+      _lastWidget = values;
+      _lastWidgetAt = now;
+      await platform.updateWidget(values);
+    }
     if (config.overlay) {
-      await platform.overlay(
-        'CPU ${values['cpu']}  RAM ${values['ram']}\n'
-        'BAT ${values['battery']}  ${values['temp']}',
-      );
+      final overlay =
+          'CPU ${values['cpu']}  RAM ${values['ram']}\n'
+          'BAT ${values['battery']}  ${values['temp']}';
+      if (overlay != _lastOverlay) {
+        _lastOverlay = overlay;
+        await platform.overlay(overlay);
+      }
     }
   }
 

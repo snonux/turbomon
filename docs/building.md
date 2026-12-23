@@ -38,6 +38,23 @@ R8 and signing problems only show there.
 - `test/`: unit tests against a fake platform (`test/support/`) and real
   captures from devices (`test/fixtures/`).
 
+## Performance
+
+The sampler runs every refresh tick for as long as the app is open, so keep
+per-tick work small:
+
+- One privileged shell script per tick; anything that does not need it
+  (battery, memory, network) runs alongside it, never after it.
+- Values that cannot change at runtime (cpufreq limits, thermal zone types,
+  which GPU file is readable) are read once in `SystemReader`.
+- `dumpsys batterystats` is cached for a minute (`batteryByUid`).
+- Regexes in parsers are compiled once at the top of the file.
+- Widgets skip work when their input is the same object: the process table
+  only re-sorts for a new sample, Wi-Fi channel analysis is cached per scan,
+  and painters compare before repainting.
+- Background pushes (notification, widget, overlay) are only sent when
+  their text changes.
+
 ## Icon
 
 `assets-src/make_icon.py` writes the SVGs and `assets-src/render.js` renders

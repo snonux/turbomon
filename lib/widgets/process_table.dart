@@ -37,7 +37,9 @@ class _ProcessTableState extends State<ProcessTable>
   @override
   void didUpdateWidget(ProcessTable oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _refresh();
+    // The parent rebuilds on every sampling tick, also when only the system
+    // readings changed; filter and sort again only for a new process sample.
+    if (!identical(oldWidget.processes, widget.processes)) _refresh();
   }
 
   void _refresh({bool resetPage = false}) {

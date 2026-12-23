@@ -50,6 +50,8 @@ class _ChannelGraphState extends State<ChannelGraph>
   @override
   void didUpdateWidget(ChannelGraph old) {
     super.didUpdateWidget(old);
+    // Rebuilds between scans hand over the same cached analysis.
+    if (identical(old.analysis, widget.analysis)) return;
     final next = _levels(widget.analysis);
     if (!_sameLevels(next, _to)) {
       _from = _current();
@@ -72,6 +74,8 @@ class _ChannelGraphState extends State<ChannelGraph>
       a.length == b.length && a.entries.every((e) => b[e.key] == e.value);
 
   Map<String, double> _current() {
+    // At rest, hand the painter the same map so it can skip repainting.
+    if (_controller.isCompleted || _controller.isDismissed) return _to;
     final t = Curves.easeOut.transform(_controller.value);
     return {
       for (final key in {..._from.keys, ..._to.keys})
@@ -411,5 +415,11 @@ class _WaterfallPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_WaterfallPainter old) => true;
+  // Each scan adds a new map to the history, so the newest row's identity
+  // and the row count say whether anything changed since the last paint.
+  bool shouldRepaint(_WaterfallPainter old) =>
+      old.band != band ||
+      old.empty != empty ||
+      old.rows.length != rows.length ||
+      (rows.isNotEmpty && !identical(old.rows.first, rows.first));
 }

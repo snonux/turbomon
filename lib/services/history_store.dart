@@ -16,12 +16,16 @@ class HistoryStore {
 
   Future<void> append(Map<String, Object?> record) async {
     final t = DateTime.fromMillisecondsSinceEpoch((record['t'] as num).toInt());
-    await directory.create(recursive: true);
-    await File(p.join(directory.path, fileNameFor(t))).writeAsString(
-      '${jsonEncode(record)}\n',
-      mode: FileMode.append,
-      flush: true,
-    );
+    final file = File(p.join(directory.path, fileNameFor(t)));
+    final line = '${jsonEncode(record)}\n';
+    // The background loop appends every few seconds, so the folder is only
+    // created when a write finds it missing rather than checked every time.
+    try {
+      await file.writeAsString(line, mode: FileMode.append, flush: true);
+    } on PathNotFoundException {
+      await directory.create(recursive: true);
+      await file.writeAsString(line, mode: FileMode.append, flush: true);
+    }
   }
 
   /// Records with `since <= t <= until`, oldest first. Lines that do not
@@ -77,8 +81,10 @@ class HistoryStore {
     ]..sort((a, b) => a.path.compareTo(b.path));
   }
 
+  static final _dayFile = RegExp(r'(\d{4})-(\d{2})-(\d{2})\.jsonl$');
+
   static DateTime? _dayOf(File file) {
-    final m = RegExp(r'(\d{4})-(\d{2})-(\d{2})\.jsonl$').firstMatch(file.path);
+    final m = _dayFile.firstMatch(file.path);
     if (m == null) return null;
     return DateTime(
       int.parse(m.group(1)!),
