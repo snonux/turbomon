@@ -11,26 +11,29 @@ import 'package:turbomon/services/monitor_hub.dart';
 @Native<Int Function(Pointer<Uint8>, Pointer<Uint8>, Int)>(isLeaf: true)
 external int setenv(Pointer<Uint8> name, Pointer<Uint8> value, int overwrite);
 
+@Native<Int Function(Pointer<Uint8>)>(isLeaf: true)
+external int unsetenv(Pointer<Uint8> name);
+
 @Native<Void Function()>()
 external void tzset();
 
 Uint8List _cString(String s) => Uint8List.fromList([...s.codeUnits, 0]);
 
+/// Switches this process's local time to the zone [tz] describes, or to the
+/// system's when null. Dart has no call for that, so this goes through libc.
+void _setTimeZone(String? tz) {
+  final name = _cString('TZ');
+  if (tz == null) {
+    unsetenv(name.address);
+  } else {
+    setenv(name.address, _cString(tz).address, 1);
+  }
+  tzset();
+}
+
 void main() {
   late Directory dir;
   late HistoryStore store;
-
-  // Days of 23 and 25 hours only exist where clocks change, and the host may
-  // be on UTC. Dart cannot set its own time zone, so libc switches this test
-  // process to Europe/Sofia's rules, spelled out to not need zone data.
-  setUpAll(() {
-    setenv(
-      _cString('TZ').address,
-      _cString('EET-2EEST,M3.5.0/3,M10.5.0/4').address,
-      1,
-    );
-    tzset();
-  });
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('turbomon-history');
@@ -80,11 +83,21 @@ void main() {
     ]);
   });
 
+  // Days of 23 and 25 hours only exist where clocks change, and the host may
+  // be on UTC. So the groups below, and only they, run on Europe/Sofia's rules,
+  // spelled out to not need zone data. Windows cannot switch and skips them.
+  const sofia = 'EET-2EEST,M3.5.0/3,M10.5.0/4';
+  final hostZone = Platform.environment['TZ'];
+  final skip = Platform.isWindows ? 'needs setenv and tzset' : null;
+
   // Sofia's clock changes in 2026: forward on 29 March, back on 25 October.
   for (final (month, day, hours) in [(3, 29, 23), (10, 25, 25)]) {
-    group('around a $hours-hour day', () {
+    group('around a $hours-hour day', skip: skip, () {
       DateTime on(int offset, [int hour = 0, int minute = 0]) =>
           DateTime(2026, month, day + offset, hour, minute);
+
+      setUpAll(() => _setTimeZone(sofia));
+      tearDownAll(() => _setTimeZone(hostZone));
 
       // Without the time zone switch the tests below would prove nothing.
       setUp(() => expect(on(1).difference(on(0)).inHours, hours));
