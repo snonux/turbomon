@@ -1,4 +1,6 @@
+import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:turbomon/background/history_record.dart';
@@ -6,9 +8,29 @@ import 'package:turbomon/models/readings.dart';
 import 'package:turbomon/services/history_store.dart';
 import 'package:turbomon/services/monitor_hub.dart';
 
+@Native<Int Function(Pointer<Uint8>, Pointer<Uint8>, Int)>(isLeaf: true)
+external int setenv(Pointer<Uint8> name, Pointer<Uint8> value, int overwrite);
+
+@Native<Void Function()>()
+external void tzset();
+
+Uint8List _cString(String s) => Uint8List.fromList([...s.codeUnits, 0]);
+
 void main() {
   late Directory dir;
   late HistoryStore store;
+
+  // Days of 23 and 25 hours only exist where clocks change, and the host may
+  // be on UTC. Dart cannot set its own time zone, so libc switches this test
+  // process to Europe/Sofia's rules, spelled out to not need zone data.
+  setUpAll(() {
+    setenv(
+      _cString('TZ').address,
+      _cString('EET-2EEST,M3.5.0/3,M10.5.0/4').address,
+      1,
+    );
+    tzset();
+  });
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('turbomon-history');
@@ -57,6 +79,37 @@ void main() {
       '2026-10-09.jsonl',
     ]);
   });
+
+  // Sofia's clock changes in 2026: forward on 29 March, back on 25 October.
+  for (final (month, day, hours) in [(3, 29, 23), (10, 25, 25)]) {
+    group('around a $hours-hour day', () {
+      DateTime on(int offset, [int hour = 0, int minute = 0]) =>
+          DateTime(2026, month, day + offset, hour, minute);
+
+      // Without the time zone switch the tests below would prove nothing.
+      setUp(() => expect(on(1).difference(on(0)).inHours, hours));
+
+      test('read reaches its last hour', () async {
+        await store.append(at(on(-1, 23, 45), 1));
+        await store.append(at(on(0, 23, 15), 2));
+        await store.append(at(on(0, 23, 45), 3));
+        await store.append(at(on(1, 0, 15), 4));
+        final read = await store.read(since: on(0, 23, 30), until: on(1));
+        expect(read.map((r) => r['cpu']), [3]);
+      });
+
+      test('prune keeps it within retention, not the day before', () async {
+        for (final offset in [-1, 0, 1]) {
+          await store.append(at(on(offset, 12), 1));
+        }
+        await store.prune(1, on(1, 12));
+        expect(dir.listSync().map((f) => f.uri.pathSegments.last).toSet(), {
+          HistoryStore.fileNameFor(on(0)),
+          HistoryStore.fileNameFor(on(1)),
+        });
+      });
+    });
+  }
 
   test('records drop nulls and rebuild into series', () {
     final t = DateTime(2026, 10, 10, 12);

@@ -3,8 +3,9 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// Background history: one JSON Lines file per day (`2026-10-10.jsonl`) in
-/// the app's private folder. Each line is one sample whose `t` is epoch ms.
+/// Background history: one JSON Lines file per local calendar day
+/// (`2026-10-10.jsonl`) in the app's private folder. Each line is one sample
+/// whose `t` is epoch ms.
 class HistoryStore {
   HistoryStore(this.directory);
 
@@ -40,7 +41,7 @@ class HistoryStore {
       final day = _dayOf(file);
       if (day == null ||
           day.isAfter(end) ||
-          day.add(const Duration(days: 1)).isBefore(since)) {
+          _startOfDay(day, 1).isBefore(since)) {
         continue;
       }
       for (final line in await file.readAsLines()) {
@@ -60,13 +61,9 @@ class HistoryStore {
     return records;
   }
 
-  /// Deletes day files older than [days] before [now].
+  /// Deletes the files of days more than [days] calendar days before [now]'s.
   Future<void> prune(int days, DateTime now) async {
-    final cutoff = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).subtract(Duration(days: days));
+    final cutoff = _startOfDay(now, -days);
     for (final file in await _files()) {
       final day = _dayOf(file);
       if (day != null && day.isBefore(cutoff)) await file.delete();
@@ -80,6 +77,12 @@ class HistoryStore {
         if (e is File && e.path.endsWith('.jsonl')) e,
     ]..sort((a, b) => a.path.compareTo(b.path));
   }
+
+  /// When the local day [offset] days from [t]'s begins. Files are split at
+  /// local midnight and a day lasts 23 or 25 hours when the clocks change, so
+  /// this moves the date: a [Duration] of days always counts 24 hours each.
+  static DateTime _startOfDay(DateTime t, int offset) =>
+      DateTime(t.year, t.month, t.day + offset);
 
   static final _dayFile = RegExp(r'(\d{4})-(\d{2})-(\d{2})\.jsonl$');
 
