@@ -1,0 +1,1 @@
+History now includes the last hour of the day when clocks go back, and keeps that day's file for the full retention period.
